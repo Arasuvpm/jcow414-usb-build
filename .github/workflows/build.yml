@@ -60,7 +60,7 @@ jobs:
 
           CONFIG_IMAGEOPT=y
           CONFIG_VERSIONOPT=y
-          CONFIG_VERSION_DIST="OpenWrt-JCOW414-USB"
+          CONFIG_VERSION_DIST="OpenWrt"
           CONFIG_VERSION_NUMBER="1.2"
           CONFIG_VERSION_CODE="JCOW414"
           EOF
@@ -71,7 +71,9 @@ jobs:
         run: cd openwrt && make download -j8 || true
 
       - name: Build firmware
-        run: cd openwrt && make -j$(nproc) V=s 2>&1 | tail -100
+        run: |
+          set -o pipefail
+          cd openwrt && make -j$(nproc) 2>&1 | tail -150
 
       - name: Locate images
         run: |
