@@ -1,19 +1,44 @@
 From: Arasuvpm <134950583+Arasuvpm@users.noreply.github.com>
-Subject: [PATCH] net: usb: rndis: use a 16 KiB RX URB and keep enough RX URBs in flight
+Subject: [PATCH] net: usb: rndis: tunable RX URB size (16 KiB default) and RX ring depth
 
 The RNDIS driver derives rx_urb_size from hard_mtu (one Ethernet frame plus
 RNDIS framing), which yields ~2 KiB on a high-speed link. That value is also
-advertised to the device as max_transfer_size, so the modem can only send one
-packet per bulk transfer, capping RX throughput at a few Mbit/s.
+advertised to the device as max_transfer_size. Android RNDIS gadgets such as
+the OnePlus Nord CE 2 / OPPO Reno6 (USB ID 22d9:2766) only enable packet
+batching when the host advertises a receive limit above 2048 bytes, so the
+default caps RX throughput at a few Mbit/s.
 
-Use a 16 KiB RX URB instead (lets the device aggregate several packets per
-transfer) and keep at least 16 RX URBs in flight, since rx_qlen is derived
-from MAX_QUEUE_MEMORY / rx_urb_size and would otherwise drop to 5.
+Advertise a 16 KiB RX URB by default (matches the gadget's 10-packet batch at
+a 1500-byte MTU) and keep at least 16 RX URBs in flight, since rx_qlen is
+derived from MAX_QUEUE_MEMORY / rx_urb_size and would otherwise drop to 5
+and stall the RX pipeline between transfers.
+
+Both values are exposed as module parameters so they can be tuned at load
+time without rebuilding the kernel:
+  rndis_host.rx_urb_size=32768
+  usbnet.rx_qlen_min=32
 
 ---
 --- a/drivers/net/usb/rndis_host.c
 +++ b/drivers/net/usb/rndis_host.c
-@@ -342,7 +342,12 @@
+@@ -14,6 +14,16 @@
+ #include <linux/usb/cdc.h>
+ #include <linux/usb/usbnet.h>
+ #include <linux/usb/rndis_host.h>
++
++/* RX URB size, tunable at load time (0 = keep the driver default).
++ * Android RNDIS gadgets (e.g. 22d9:2766) only enable packet batching
++ * when the host advertises a receive limit above 2048 bytes; a value
++ * of 16 KiB matches the gadget's 10-packet batch at a 1500-byte MTU.
++ */
++static unsigned int rndis_rx_urb_size = 16 * 1024;
++module_param_named(rx_urb_size, rndis_rx_urb_size, uint, 0644);
++MODULE_PARM_DESC(rx_urb_size, "RX URB size in bytes (0 = driver default)");
++
+ 
+ 
+ /*
+@@ -342,7 +352,13 @@
  		goto fail_and_release;
  	}
  
@@ -23,13 +48,29 @@ from MAX_QUEUE_MEMORY / rx_urb_size and would otherwise drop to 5.
 +	 * covers one packet plus RNDIS framing (~2 KiB), which forces one
 +	 * packet per bulk transfer and caps RX throughput at a few Mbit/s.
 +	 */
-+	dev->rx_urb_size = 16384;
++	if (rndis_rx_urb_size)
++		dev->rx_urb_size = max_t(size_t, dev->rx_urb_size, rndis_rx_urb_size);
  	dev->rx_urb_size &= ~(dev->maxpacket - 1);
  	u.init->max_transfer_size = cpu_to_le32(dev->rx_urb_size);
  
 --- a/drivers/net/usb/usbnet.c
 +++ b/drivers/net/usb/usbnet.c
-@@ -370,6 +370,12 @@
+@@ -361,6 +361,14 @@
+ EXPORT_SYMBOL_GPL(usbnet_skb_return);
+ 
+ /* must be called if hard_mtu or rx_urb_size changed */
++/* Keep at least this many RX URBs in flight; large URBs (e.g. RNDIS with
++ * a 16 KiB buffer) otherwise shrink rx_qlen to a handful of entries and
++ * stall the RX pipeline between transfers.
++ */
++static unsigned int usbnet_rx_qlen_min = 16;
++module_param_named(rx_qlen_min, usbnet_rx_qlen_min, uint, 0644);
++MODULE_PARM_DESC(rx_qlen_min, "Minimum number of RX URBs in flight");
++
+ void usbnet_update_max_qlen(struct usbnet *dev)
+ {
+ 	enum usb_device_speed speed = dev->udev->speed;
+@@ -370,6 +378,12 @@
  	switch (speed) {
  	case USB_SPEED_HIGH:
  		dev->rx_qlen = MAX_QUEUE_MEMORY / dev->rx_urb_size;
@@ -37,8 +78,8 @@ from MAX_QUEUE_MEMORY / rx_urb_size and would otherwise drop to 5.
 +		 * (e.g. RNDIS with a 16 KiB buffer); otherwise the RX
 +		 * pipeline stalls between transfers.
 +		 */
-+		if (dev->rx_qlen < 16)
-+			dev->rx_qlen = 16;
++		if (usbnet_rx_qlen_min && dev->rx_qlen < usbnet_rx_qlen_min)
++			dev->rx_qlen = usbnet_rx_qlen_min;
  		dev->tx_qlen = MAX_QUEUE_MEMORY / dev->hard_mtu;
  		break;
  	case USB_SPEED_SUPER:
