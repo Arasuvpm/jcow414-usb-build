@@ -1,0 +1,44 @@
+From: Arasuvpm <134950583+Arasuvpm@users.noreply.github.com>
+Subject: [PATCH] net: usb: rndis: use a 16 KiB RX URB and keep enough RX URBs in flight
+
+The RNDIS driver derives rx_urb_size from hard_mtu (one Ethernet frame plus
+RNDIS framing), which yields ~2 KiB on a high-speed link. That value is also
+advertised to the device as max_transfer_size, so the modem can only send one
+packet per bulk transfer, capping RX throughput at a few Mbit/s.
+
+Use a 16 KiB RX URB instead (lets the device aggregate several packets per
+transfer) and keep at least 16 RX URBs in flight, since rx_qlen is derived
+from MAX_QUEUE_MEMORY / rx_urb_size and would otherwise drop to 5.
+
+---
+--- a/drivers/net/usb/rndis_host.c
++++ b/drivers/net/usb/rndis_host.c
+@@ -342,7 +342,12 @@
+ 		goto fail_and_release;
+ 	}
+ 
+-	dev->rx_urb_size = dev->hard_mtu + (dev->maxpacket + 1);
++	/* Use a larger RX URB so the device can aggregate multiple Ethernet
++	 * packets into a single USB transfer.  The legacy calculation only
++	 * covers one packet plus RNDIS framing (~2 KiB), which forces one
++	 * packet per bulk transfer and caps RX throughput at a few Mbit/s.
++	 */
++	dev->rx_urb_size = 16384;
+ 	dev->rx_urb_size &= ~(dev->maxpacket - 1);
+ 	u.init->max_transfer_size = cpu_to_le32(dev->rx_urb_size);
+ 
+--- a/drivers/net/usb/usbnet.c
++++ b/drivers/net/usb/usbnet.c
+@@ -370,6 +370,12 @@
+ 	switch (speed) {
+ 	case USB_SPEED_HIGH:
+ 		dev->rx_qlen = MAX_QUEUE_MEMORY / dev->rx_urb_size;
++		/* Keep enough RX URBs in flight when large URBs are used
++		 * (e.g. RNDIS with a 16 KiB buffer); otherwise the RX
++		 * pipeline stalls between transfers.
++		 */
++		if (dev->rx_qlen < 16)
++			dev->rx_qlen = 16;
+ 		dev->tx_qlen = MAX_QUEUE_MEMORY / dev->hard_mtu;
+ 		break;
+ 	case USB_SPEED_SUPER:

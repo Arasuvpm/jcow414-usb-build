@@ -67,6 +67,15 @@ jobs:
           make defconfig
           grep -E 'kmod-usb-net|TARGET_econet' .config | head -20
 
+      - name: Apply RNDIS RX-URB kernel patch
+        run: |
+          cd openwrt
+          PEND=$(ls -d target/linux/generic/pending-* | tail -1)
+          echo "pending dir: $PEND"
+          cp "$GITHUB_WORKSPACE/patch/999-net-usb-rndis-rx-urb.patch" "$PEND/"
+          ls -la "$PEND" | tail -3
+          grep -n "rx_urb_size = 16384" -r "$PEND" || true
+
       - name: Download sources
         run: cd openwrt && make download -j8 || true
 
@@ -74,6 +83,13 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt && make -j$(nproc) 2>&1 | tail -150
+
+      - name: Collect kernel modules
+        run: |
+          mkdir -p out
+          find openwrt/build_dir -name 'rndis_host.ko' -o -name 'usbnet.ko' | while read f; do cp "$f" out/ ; done
+          ls -la out || true
+          for f in out/*.ko; do [ -e "$f" ] && modinfo "$f" 2>/dev/null | grep -E 'vermagic|filename' ; done || true
 
       - name: Locate images
         run: |
@@ -86,4 +102,5 @@ jobs:
           path: |
             openwrt/bin/targets/econet/en7528/*.trx
             openwrt/bin/targets/econet/en7528/*.bin
+            out/*.ko
           if-no-files-found: warn
