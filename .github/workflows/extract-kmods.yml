@@ -1,0 +1,29 @@
+name: Extract kernel modules
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifact from previous run
+        uses: actions/download-artifact@v4
+        with:
+          name: jcow414-usb-firmware
+          run-id: 48514082767
+          github-token: ${{ github.token }}
+          path: fw
+
+      - name: Collect .ko files
+        run: |
+          mkdir -p out
+          find fw -name '*.ko' -exec cp {} out/ \;
+          ls -la out
+          for f in out/*.ko; do echo "== $f"; modinfo "$f" 2>/dev/null | grep -E 'vermagic|^filename' ; done || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jcow414-kmods
+          path: out/*.ko
+          if-no-files-found: error
