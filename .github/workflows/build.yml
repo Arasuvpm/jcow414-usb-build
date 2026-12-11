@@ -96,10 +96,30 @@ jobs:
       - name: Download sources
         run: cd openwrt && make download -j8 || true
 
+      - name: Verify patch applies to the pinned kernel
+        run: |
+          cd openwrt
+          KT=$(ls dl/linux-6.18*.tar.* 2>/dev/null | head -1)
+          echo "kernel tarball: $KT"
+          [ -n "$KT" ] || { echo "no kernel tarball downloaded"; exit 1; }
+          mkdir -p /tmp/k && tar -xf "$KT" -C /tmp/k
+          KDIR=$(ls -d /tmp/k/linux-*/ | head -1)
+          echo "kernel dir: $KDIR"
+          cd "$KDIR"
+          patch -p1 --dry-run < "$GITHUB_WORKSPACE/patch/999-net-usb-rndis-rx-urb.patch"
+
       - name: Build firmware
         run: |
           set -o pipefail
-          cd openwrt && make -j$(nproc) 2>&1 | tail -150
+          cd openwrt && make -j$(nproc) V=s 2>&1 | tee /tmp/build.log | tail -400
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/build.log
+          if-no-files-found: warn
 
       - name: Collect artifacts
         run: |
