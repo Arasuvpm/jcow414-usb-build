@@ -1,9 +1,12 @@
-name: Build JCOW414 OpenWrt (USB tethering)
+name: Build JCOW414 OpenWrt (USB tethering fixed)
 
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
+
+env:
+  OPENWRT_COMMIT: 193648a73a472460620c74a96d6496b791185d2c
 
 jobs:
   build:
@@ -14,7 +17,8 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL || true
           sudo apt-get clean
           df -h /
 
@@ -24,17 +28,35 @@ jobs:
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
             gcc-multilib gettext git libncurses-dev libssl-dev \
             python3-setuptools zlib1g-dev file wget rsync unzip time \
-            python3-pyelftools
+            python3-pyelftools swig
 
-      - name: Clone OpenWrt with JCOW414 support (PR 24798)
+      - name: Clone OpenWrt at the pinned commit
         run: |
-          git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
+          git clone https://github.com/openwrt/openwrt.git openwrt
           cd openwrt
-          git fetch --depth 1 origin pull/24798/head:pr24798
-          git checkout pr24798
+          git fetch origin pull/24798/head:pr24798
+          git checkout $OPENWRT_COMMIT
+          echo "HEAD: $(git rev-parse HEAD)"
           git log --oneline -1
 
-      - name: Configure (with USB net kmods)
+      - name: Update package feeds (pin revisions)
+        run: |
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          ( cd feeds && for d in */; do
+              printf '%-24s %s\n' "$d" "$(git -C "$d" rev-parse HEAD 2>/dev/null || echo n/a)"
+            done ) | tee "$GITHUB_WORKSPACE/feeds-pinned.txt"
+
+      - name: Apply RNDIS RX aggregation patch
+        run: |
+          cd openwrt
+          PEND=$(ls -d target/linux/generic/pending-* | tail -1)
+          echo "pending dir: $PEND"
+          cp "$GITHUB_WORKSPACE/patch/999-net-usb-rndis-rx-urb.patch" "$PEND/"
+          grep -n "RX_AGGREGATION\|22d9" "$PEND/999-net-usb-rndis-rx-urb.patch" | head -5
+
+      - name: Configure
         run: |
           cd openwrt
           cat > .config <<'EOF'
@@ -46,6 +68,8 @@ jobs:
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_luci-ssl=y
           CONFIG_PACKAGE_luci-theme-bootstrap=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_luci-mod-network=y
 
           CONFIG_PACKAGE_kmod-usb-net=y
           CONFIG_PACKAGE_kmod-usb-net-rndis=y
@@ -63,20 +87,11 @@ jobs:
           CONFIG_IMAGEOPT=y
           CONFIG_VERSIONOPT=y
           CONFIG_VERSION_DIST="OpenWrt"
-          CONFIG_VERSION_NUMBER="1.2"
+          CONFIG_VERSION_NUMBER="1.3"
           CONFIG_VERSION_CODE="JCOW414"
           EOF
           make defconfig
-          grep -E 'kmod-usb-net|TARGET_econet' .config | head -20
-
-      - name: Apply RNDIS RX-URB kernel patch
-        run: |
-          cd openwrt
-          PEND=$(ls -d target/linux/generic/pending-* | tail -1)
-          echo "pending dir: $PEND"
-          cp "$GITHUB_WORKSPACE/patch/999-net-usb-rndis-rx-urb.patch" "$PEND/"
-          ls -la "$PEND" | tail -3
-          grep -n "rx_urb_size = 16384" -r "$PEND" || true
+          grep -E 'CONFIG_TARGET_econet|CONFIG_PACKAGE_luci=|CONFIG_PACKAGE_kmod-usb-net-rndis' .config
 
       - name: Download sources
         run: cd openwrt && make download -j8 || true
@@ -86,23 +101,26 @@ jobs:
           set -o pipefail
           cd openwrt && make -j$(nproc) 2>&1 | tail -150
 
-      - name: Collect kernel modules
+      - name: Collect artifacts
         run: |
-          mkdir -p out
-          find openwrt/build_dir -name 'rndis_host.ko' -o -name 'usbnet.ko' | while read f; do cp "$f" out/ ; done
-          ls -la out || true
-          for f in out/*.ko; do [ -e "$f" ] && modinfo "$f" 2>/dev/null | grep -E 'vermagic|filename' ; done || true
+          mkdir -p out kmods
+          OUTDIR=openwrt/bin/targets/econet/en7528
+          ls -la "$OUTDIR" || true
+          cp "$OUTDIR"/*.bin "$OUTDIR"/*.trx out/ 2>/dev/null || true
+          cp "$OUTDIR"/config.buildinfo out/ 2>/dev/null || true
+          cp "$OUTDIR"/feeds.buildinfo out/ 2>/dev/null || true
+          cp "$OUTDIR"/version.buildinfo out/ 2>/dev/null || true
+          find openwrt/build_dir -name 'rndis_host.ko' -o -name 'usbnet.ko' | while read -r f; do cp "$f" kmods/; done
+          ls -la out kmods
+          ( cd out && sha256sum *.bin *.trx > SHA256SUMS.firmware 2>/dev/null || true )
+          ( cd kmods && sha256sum *.ko > SHA256SUMS.kmods 2>/dev/null || true )
+          cat out/SHA256SUMS.firmware kmods/SHA256SUMS.kmods 2>/dev/null || true
 
-      - name: Locate images
-        run: |
-          ls -la openwrt/bin/targets/econet/en7528/ || true
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: jcow414-usb-firmware
+          name: jcow414-final
           path: |
-            openwrt/bin/targets/econet/en7528/*.trx
-            openwrt/bin/targets/econet/en7528/*.bin
-            out/*.ko
-          if-no-files-found: warn
+            out/
+            kmods/
+            feeds-pinned.txt
+          if-no-files-found: error
