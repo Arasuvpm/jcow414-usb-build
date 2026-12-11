@@ -11,7 +11,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: jcow414-usb-firmware
-          run-id: 48514082767
+          run-id: 48620755983
           github-token: ${{ github.token }}
           path: fw
 
