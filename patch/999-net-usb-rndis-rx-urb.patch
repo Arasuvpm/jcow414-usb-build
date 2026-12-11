@@ -24,11 +24,10 @@ Both values can be overridden at load time without a rebuild:
 ---
 --- a/drivers/net/usb/rndis_host.c
 +++ b/drivers/net/usb/rndis_host.c
-@@ -14,6 +14,15 @@
- #include <linux/usb/cdc.h>
+@@ -15,7 +15,16 @@
  #include <linux/usb/usbnet.h>
  #include <linux/usb/rndis_host.h>
-+
+ 
 +/* Optional global override for the RX URB size (0 = per-device default).
 + * The RX-aggregation quirk below already picks 16 KiB for the devices that
 + * need it; this parameter exists so the value can be tuned at load time
@@ -38,8 +37,10 @@ Both values can be overridden at load time without a rebuild:
 +module_param_named(rx_urb_size, rndis_rx_urb_size, uint, 0644);
 +MODULE_PARM_DESC(rx_urb_size, "Force RX URB size in bytes (0 = per-device default)");
  
- 
++
  /*
+  * RNDIS is NDIS remoted over USB.  It's a MSFT variant of CDC ACM ... of
+  * course ACM was intended for modems, not Ethernet links!  USB's standard
 @@ -344,6 +353,17 @@
  
  	dev->rx_urb_size = dev->hard_mtu + (dev->maxpacket + 1);
@@ -58,14 +59,10 @@ Both values can be overridden at load time without a rebuild:
  	u.init->max_transfer_size = cpu_to_le32(dev->rx_urb_size);
  
  	net->netdev_ops = &rndis_netdev_ops;
-@@ -608,6 +628,17 @@
- 	.tx_fixup =	rndis_tx_fixup,
- };
- 
-+static const struct driver_info	rndis_rx_aggregation_info = {
-+	.description =	"RNDIS device (RX aggregation)",
-+	.flags =		FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
-+	.data =		RNDIS_DRIVER_DATA_RX_AGGREGATION,
+@@ -601,6 +621,17 @@
+ static const struct driver_info	rndis_info = {
+ 	.description =	"RNDIS device",
+ 	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
 +	.bind =		rndis_bind,
 +	.unbind =	rndis_unbind,
 +	.status =	rndis_status,
@@ -73,14 +70,17 @@ Both values can be overridden at load time without a rebuild:
 +	.tx_fixup =	rndis_tx_fixup,
 +};
 +
- static const struct driver_info	rndis_poll_status_info = {
- 	.description =	"RNDIS device (poll status before control)",
- 	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
-@@ -634,6 +665,14 @@
++static const struct driver_info	rndis_rx_aggregation_info = {
++	.description =	"RNDIS device (RX aggregation)",
++	.flags =		FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
++	.data =		RNDIS_DRIVER_DATA_RX_AGGREGATION,
+ 	.bind =		rndis_bind,
+ 	.unbind =	rndis_unbind,
+ 	.status =	rndis_status,
+@@ -634,6 +665,13 @@
  
  static const struct usb_device_id	products [] = {
  {
-+{
 +	/* OnePlus Nord CE 2 / OPPO Reno6 class devices: the gadget only
 +	 * batches packets when the host advertises more than 2048 bytes.
 +	 */
